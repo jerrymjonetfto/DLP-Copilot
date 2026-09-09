@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DLP Copilot</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --text:#1a1d21; --muted:#6b7280;
+  --accent:#2563eb; --ok:#15803d; --okbg:#f0fdf4; --warn:#b45309; --warnbg:#fffbeb;
+  --err:#b91c1c; --errbg:#fef2f2; --code:#f3f4f6;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 24px;
+  display:flex;align-items:baseline;gap:14px;position:sticky;top:0;z-index:10}
+header h1{font-size:16px;margin:0;font-weight:600}
+header .sub{color:var(--muted);font-size:12px}
+header nav{margin-left:auto;display:flex;gap:6px}
+main{max-width:1180px;margin:0 auto;padding:20px 24px 60px}
+.steps{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
+.step{flex:1;min-width:150px;background:var(--card);border:1px solid var(--line);
+  border-radius:8px;padding:9px 12px;font-size:12px;color:var(--muted)}
+.step.active{border-color:var(--accent);color:var(--accent);font-weight:600}
+.step.done{border-color:var(--ok);color:var(--ok)}
+.step b{display:block;font-size:11px;opacity:.65;font-weight:500}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:18px;margin-bottom:16px}
+.card h2{font-size:14px;margin:0 0 4px;font-weight:600}
+.card .hint{color:var(--muted);font-size:12px;margin:0 0 14px}
+label{display:block;font-size:12px;color:var(--muted);margin:12px 0 5px;font-weight:500}
+textarea,input[type=text],input[type=number]{width:100%;padding:9px 11px;border:1px solid var(--line);
+  border-radius:7px;font:inherit;background:#fff;color:var(--text)}
+textarea{resize:vertical;min-height:64px}
+code,.mono,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+button{background:var(--accent);color:#fff;border:0;border-radius:7px;padding:9px 16px;
+  font:inherit;font-weight:500;cursor:pointer}
+button:hover{filter:brightness(1.08)}
+button:disabled{background:#c7cbd1;cursor:not-allowed;filter:none}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
+button.ghost:hover{background:#f0f4ff;filter:none}
+button.danger{background:var(--err)}
+button.sm{padding:5px 11px;font-size:12px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.cand{border:1px solid var(--line);border-radius:9px;padding:14px;margin-bottom:10px;cursor:pointer;
+  transition:border-color .12s}
+.cand:hover{border-color:var(--accent)}
+.cand.sel{border-color:var(--accent);box-shadow:0 0 0 3px #2563eb1a}
+.cand.blocked{opacity:.62;cursor:not-allowed}
+.cand-h{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.cand-h strong{font-size:13px}
+.rx{background:var(--code);padding:8px 11px;border-radius:6px;font-size:12px;
+  margin:9px 0;word-break:break-all;white-space:pre-wrap}
+.tag{font-size:11px;padding:2px 8px;border-radius:20px;border:1px solid var(--line);color:var(--muted)}
+.tag.ready{background:var(--okbg);color:var(--ok);border-color:#bbf7d0}
+.tag.needs_review{background:var(--warnbg);color:var(--warn);border-color:#fde68a}
+.tag.blocked{background:var(--errbg);color:var(--err);border-color:#fecaca}
+.finding{padding:8px 11px;border-radius:6px;margin:6px 0;font-size:12px;border-left:3px solid}
+.finding.error{background:var(--errbg);border-color:var(--err)}
+.finding.warning{background:var(--warnbg);border-color:var(--warn)}
+.finding .sug{display:block;margin-top:4px;opacity:.85}
+.finding .fix{margin-top:6px}
+.metrics{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.metric{flex:1;min-width:110px;background:var(--code);border-radius:7px;padding:10px 12px}
+.metric b{display:block;font-size:19px;font-weight:600;line-height:1.3}
+.metric span{font-size:11px;color:var(--muted)}
+.metric.good b{color:var(--ok)} .metric.bad b{color:var(--err)}
+.hl{background:#fef08a;border-radius:3px;padding:0 1px;font-weight:600}
+pre.preview{background:var(--code);padding:12px;border-radius:7px;font-size:12px;
+  white-space:pre-wrap;word-break:break-all;max-height:280px;overflow:auto;margin:0}
+pre.diff{background:#0d1117;color:#c9d1d9;padding:14px;border-radius:7px;font-size:12px;
+  white-space:pre-wrap;overflow:auto;margin:0}
+.gate{background:var(--warnbg);border:1px solid #fde68a;border-radius:8px;padding:14px;margin:14px 0}
+.gate.blocked{background:var(--errbg);border-color:#fecaca}
+.gate.ok{background:var(--okbg);border-color:#bbf7d0}
+.gate h3{margin:0 0 5px;font-size:13px}
+.gate p{margin:0;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+.muted{color:var(--muted);font-size:12px}
+.hidden{display:none!important}
+.srcbadge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;
+  padding:3px 10px;border-radius:20px;vertical-align:2px}
+.srcbadge.live{background:var(--okbg);color:var(--ok);border:1px solid #bbf7d0}
+.srcbadge.mock{background:var(--warnbg);color:var(--warn);border:1px solid #fde68a}
+.panelhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.panelhead h2{margin:0}
+.panelhead .right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.unavail{background:var(--code);border:1px dashed var(--line);border-radius:8px;
+  padding:16px;color:var(--muted);font-size:12px;text-align:center}
+.stamp{font-size:11px;color:var(--muted)}
+.stepcard{border:1px solid var(--line);border-radius:9px;padding:14px;margin:10px 0}
+.stepcard h3{margin:0 0 3px;font-size:13px}
+.steppath{font-size:11px;color:var(--muted);background:var(--code);padding:5px 9px;
+  border-radius:5px;margin-bottom:10px;word-break:break-all}
+.fieldrow{display:flex;gap:9px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line)}
+.fieldrow:first-of-type{border-top:0}
+.fieldrow .fl{flex:0 0 190px;font-size:12px;color:var(--muted);padding-top:3px}
+.fieldrow .fv{flex:1;min-width:0}
+.fieldrow .fv code{display:block;background:var(--code);padding:6px 9px;border-radius:5px;
+  font-size:12px;word-break:break-all;white-space:pre-wrap}
+.fieldrow .fn{font-size:11px;color:var(--muted);margin-top:3px}
+.copied{color:var(--ok);font-size:11px;margin-left:6px}
+label.inline{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:12px;cursor:pointer}
+.err-box{background:var(--errbg);color:var(--err);padding:10px 13px;border-radius:7px;
+  font-size:12px;margin:10px 0}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #fff6;
+  border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>DLP Copilot</h1>
+  <span class="sub">自然语言需求 → SCM data pattern</span>
+  <span id="statusBar" class="sub"></span>
+  <nav>
+    <button class="ghost sm" onclick="showTab('flow')">新建规则</button>
+    <button class="ghost sm" onclick="showTab('list')">提案列表</button>
+    <button class="ghost sm" onclick="showTab('scmv')">SCM 现状</button>
+    <button class="ghost sm" onclick="showTab('logs')">DLP 日志</button>
+  </nav>
+</header>
+
+<main>
+<!-- ============ 流程 ============ -->
+<div id="tab-flow">
+  <div class="steps">
+    <div class="step active" id="s1"><b>步骤 1</b>描述需求</div>
+    <div class="step" id="s2"><b>步骤 2</b>选择候选</div>
+    <div class="step" id="s3"><b>步骤 3</b>语料回归</div>
+    <div class="step" id="s4"><b>步骤 4</b>预览变更</div>
+    <div class="step" id="s5"><b>步骤 5</b>人工确认下发</div>
+  </div>
+
+  <div class="card">
+    <h2>1 · 描述你要检测什么</h2>
+    <p class="hint">用日常语言写即可。若是公司内部的自定义格式(合同号、工号),
+      直接贴几个真实样例效果最好 —— 走确定性归纳,不依赖任何大模型。</p>
+    <label>需求描述</label>
+    <textarea id="req" placeholder="例如:禁止员工把含身份证号和银行卡号的文件上传到网盘"></textarea>
+    <label>真实样例(可选,每行一个;3-5 个效果最佳)</label>
+    <textarea id="samples" placeholder="HT-2024-00891&#10;HT-2024-00123&#10;HT-2025-01847"></textarea>
+    <div class="row">
+      <button id="genBtn" onclick="doGenerate()">生成候选</button>
+      <span class="muted" id="genMsg"></span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="candCard">
+    <h2>2 · 候选方案</h2>
+    <p class="hint">每条都已跑过 SCM 方言校验与性能守卫。标记为 blocked 的无法下发。</p>
+    <div id="cands"></div>
+    <div id="genNotes"></div>
+  </div>
+
+  <div class="card hidden" id="workCard">
+    <h2>3 · 校验与语料回归</h2>
+    <p class="hint">正则可直接编辑,失焦即重新校验。下发前请务必用真实文档跑一轮回归。</p>
+    <label>规则名称</label>
+    <input type="text" id="pname">
+    <label>正则表达式(SCM 方言)</label>
+    <textarea id="prx" class="mono" onblur="doValidate()"></textarea>
+    <div id="vout"></div>
+
+    <label>邻近关键词(逗号分隔,用于压制误报)</label>
+    <input type="text" id="pkw">
+    <label>邻近距离(1-1000)</label>
+    <input type="number" id="pdist" value="200" min="1" max="1000">
+
+    <label>应命中的样本(每行一个 · 漏检 = 数据泄露)</label>
+    <textarea id="pos"></textarea>
+    <label>不应命中的样本(每行一个 · 误报 = 业务被拦)</label>
+    <textarea id="neg"></textarea>
+    <div class="row">
+      <button onclick="doTest()">跑语料回归</button>
+      <button class="ghost" onclick="doScan()">在文本中高亮预览</button>
+    </div>
+    <div id="tout"></div>
+
+    <label>粘贴一段真实文档做高亮预览</label>
+    <textarea id="scantext" placeholder="客户张三,身份证 110101199003077758,手机 13800138000"></textarea>
+    <div id="sout"></div>
+
+    <div class="row">
+      <button onclick="saveProposal()">保存为提案并校验</button>
+      <span class="muted" id="saveMsg"></span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="diffCard">
+    <h2>4 · 变更预览</h2>
+    <p class="hint">这是将要写入 SCM 的实际变更。请逐行核对后再确认。</p>
+    <pre class="diff" id="diffOut"></pre>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost sm" onclick="loadManualSteps()">
+        API 未通?生成 SCM 手动配置清单</button>
+      <span class="muted">照着填进 SCM 界面即可,难的部分已经算好</span>
+    </div>
+    <div id="manualBox"></div>
+    <div id="gate"></div>
+    <div class="row">
+      <input type="text" id="actor" placeholder="确认人(记入审计日志)" style="max-width:220px">
+      <button id="approveBtn" onclick="doApprove()">我已核对,确认此变更</button>
+      <button id="pushBtn" class="danger hidden" onclick="doPush()">下发到 SCM</button>
+      <span class="muted" id="pushMsg"></span>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 提案列表 ============ -->
+<div id="tab-list" class="hidden">
+  <div class="card">
+    <h2>提案列表</h2>
+    <p class="hint">状态机:draft → validated → approved → pushed。修改内容会自动退回 draft,已有确认失效。</p>
+    <table><thead><tr><th>ID</th><th>名称</th><th>正则</th><th>状态</th><th>来源</th><th></th></tr></thead>
+      <tbody id="plist"></tbody></table>
+  </div>
+  <div class="card">
+    <h2>审计日志</h2>
+    <table><thead><tr><th>时间</th><th>提案</th><th>动作</th><th>操作人</th><th>详情</th></tr></thead>
+      <tbody id="alist"></tbody></table>
+  </div>
+</div>
+
+<!-- ============ SCM 现状 ============ -->
+<div id="tab-scmv" class="hidden">
+  <div class="card">
+    <div class="panelhead">
+      <h2>SCM 当前 data patterns</h2>
+      <span id="scmSrcBadge"></span>
+      <div class="right">
+        <span class="stamp" id="scmStamp"></span>
+        <label class="inline"><input type="checkbox" id="scmAuto" onchange="toggleAuto()"> 自动刷新</label>
+        <button class="ghost sm" onclick="loadScm()">刷新</button>
+        <button class="ghost sm" onclick="runDiagnose()">接入诊断</button>
+      </div>
+    </div>
+    <p class="hint" id="scmMode"></p>
+    <div id="diagBox"></div>
+    <table><thead><tr><th>名称</th><th>类型</th><th>版本</th><th>正则</th>
+      <th>邻近关键词</th><th>距离</th></tr></thead>
+      <tbody id="scmlist"></tbody></table>
+  </div>
+</div>
+
+<!-- ============ DLP 日志 ============ -->
+<div id="tab-logs" class="hidden">
+  <div class="card">
+    <div class="panelhead">
+      <h2>DLP 检测事件</h2>
+      <span id="incSrcBadge"></span>
+      <div class="right">
+        <span class="stamp" id="incStamp"></span>
+        <button class="ghost sm" onclick="loadLogs()">刷新</button>
+      </div>
+    </div>
+    <p class="hint">规则在 SCM 上的实际命中记录 —— 判断规则效果的唯一真实依据。</p>
+    <div id="incBody"></div>
+  </div>
+
+  <div class="card">
+    <div class="panelhead">
+      <h2>SCM 配置审计</h2>
+      <span id="salSrcBadge"></span>
+      <div class="right"><span class="stamp" id="salStamp"></span></div>
+    </div>
+    <p class="hint">SCM 侧的 DLP 配置变更记录(谁在租户上改了什么)。</p>
+    <div id="salBody"></div>
+  </div>
+
+  <div class="card">
+    <div class="panelhead">
+      <h2>本机操作审计</h2>
+      <span class="srcbadge live">● 本地</span>
+      <div class="right"><button class="ghost sm" onclick="loadLocalAudit()">刷新</button></div>
+    </div>
+    <p class="hint">本系统内的提案流转记录 —— 谁在何时确认并下发了哪条规则。</p>
+    <table><thead><tr><th>时间</th><th>提案</th><th>动作</th><th>操作人</th><th>详情</th></tr></thead>
+      <tbody id="localAudit"></tbody></table>
+  </div>
+</div>
+</main>
+
+<script>
+let state = {candidates:[], selected:null, proposalId:null, approved:false};
+
+// 启动时展示当前能力状态:哪几条生成路径可用、SCM 是 mock 还是 live
+(async ()=>{
+  try{
+    const s = await (await fetch('/api/status')).json();
+    const dot = ok => `<span style="color:${ok?'var(--ok)':'var(--muted)'}">●</span>`;
+    document.getElementById('statusBar').innerHTML =
+      `${dot(true)} 模式库 &nbsp;${dot(true)} 样例归纳 &nbsp;` +
+      `${dot(s.paths.llm.available)} ${s.paths.llm.available?esc(s.llm_model):'LLM(未配置)'}` +
+      ` &nbsp;·&nbsp; SCM: <b>${esc(s.scm_mode)}</b>`;
+  }catch(e){}
+})();
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s??'').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const lines = s => s.split('\n').map(x=>x.trim()).filter(Boolean);
+
+async function api(path, opts={}){
+  const r = await fetch(path, {headers:{'Content-Type':'application/json'}, ...opts});
+  const body = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
+  return body;
+}
+
+function showTab(t){
+  ['flow','list','scmv','logs'].forEach(x=>$('tab-'+x).classList.toggle('hidden', x!==t));
+  if(t==='list') loadList();
+  if(t==='scmv') loadScm();
+  if(t==='logs') loadLogs();
+}
+function step(n){
+  for(let i=1;i<=5;i++){
+    const el=$('s'+i);
+    el.classList.toggle('active', i===n);
+    el.classList.toggle('done', i<n);
+  }
+}
+
+// --- 步骤 1-2 -----------------------------------------------------
+async function doGenerate(){
+  const btn=$('genBtn'); btn.disabled=true; btn.innerHTML='<span class="spin"></span> 生成中';
+  $('genMsg').textContent=''; 
+  try{
+    const d = await api('/api/generate',{method:'POST',body:JSON.stringify({
+      requirement:$('req').value, samples:lines($('samples').value)})});
+    state.candidates = d.candidates;
+    renderCands(d);
+    step(2);
+  }catch(e){ $('genMsg').innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`; }
+  finally{ btn.disabled=false; btn.textContent='生成候选'; }
+}
+
+function renderCands(d){
+  $('candCard').classList.remove('hidden');
+  $('cands').innerHTML = d.candidates.map((c,i)=>{
+    const errs = (c.validation?.findings||[]).filter(f=>f.severity==='error');
+    return `<div class="cand ${c.blocked?'blocked':''}" onclick="${c.blocked?'':`pickCand(${i})`}">
+      <div class="cand-h">
+        <strong>${esc(c.name)}</strong>
+        <span class="tag ${c.status}">${c.status==='ready'?'可下发':c.status==='blocked'?'不可下发':'需复核'}</span>
+        <span class="tag">${esc(c.source_label)}</span>
+        ${c.category?`<span class="tag">${esc(c.category)}</span>`:''}
+      </div>
+      <div class="rx">${esc(c.regex)}</div>
+      <div class="muted">${esc(c.rationale)}</div>
+      ${c.corpus?.summary?`<div class="muted">${esc(c.corpus.summary)}</div>`:''}
+      ${errs.map(f=>`<div class="finding error"><b>${esc(f.code)}</b> ${esc(f.message)}</div>`).join('')}
+    </div>`;
+  }).join('') || '<p class="muted">没有候选。</p>';
+  $('genNotes').innerHTML = (d.notes||[]).map(n=>
+    `<div class="finding warning">${esc(n)}</div>`).join('');
+}
+
+function pickCand(i){
+  const c = state.candidates[i];
+  state.selected = c; state.proposalId=null; state.approved=false;
+  document.querySelectorAll('.cand').forEach((el,j)=>el.classList.toggle('sel', j===i));
+  $('pname').value = c.name;
+  $('prx').value = c.regex;
+  $('pkw').value = (c.proximity_keywords||[]).join(', ');
+  $('pdist').value = c.proximity_distance || 200;
+  $('workCard').classList.remove('hidden');
+  $('diffCard').classList.add('hidden');
+  renderValidation(c.validation);
+  step(3);
+  $('workCard').scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+// --- 步骤 3 -------------------------------------------------------
+function renderValidation(v, autofix){
+  if(!v){ $('vout').innerHTML=''; return; }
+  let h = (v.findings||[]).map(f=>`<div class="finding ${f.severity}">
+      <b>${esc(f.code)}</b> ${esc(f.message)}
+      ${f.suggestion?`<span class="sug">→ 建议:${esc(f.suggestion)}</span>`:''}
+    </div>`).join('');
+  if(!v.findings?.length) h = '<div class="finding" style="background:var(--okbg);border-color:var(--ok)">符合 SCM 方言,无问题。</div>';
+  if(autofix){
+    h += `<div class="finding warning"><b>可自动修复</b>
+      <div class="rx">${esc(autofix.regex)}</div>
+      ${autofix.notes.map(n=>`<span class="sug">· ${esc(n)}</span>`).join('')}
+      <div class="fix"><button class="sm" onclick="applyFix('${esc(autofix.regex).replace(/'/g,"\\'")}')">应用此修复</button></div>
+    </div>`;
+  }
+  $('vout').innerHTML = h;
+}
+function applyFix(rx){ $('prx').value = rx; doValidate(); }
+
+async function doValidate(){
+  const rx = $('prx').value.trim();
+  if(!rx) return;
+  try{
+    const d = await api('/api/validate',{method:'POST',body:JSON.stringify({regex:rx})});
+    renderValidation(d.validation, d.autofix);
+  }catch(e){ $('vout').innerHTML=`<div class="err-box">${esc(e.message)}</div>`; }
+}
+
+async function doTest(){
+  const rx=$('prx').value.trim(); if(!rx) return;
+  $('tout').innerHTML='<p class="muted"><span class="spin" style="border-color:#0003;border-top-color:#0009"></span> 回归中(子进程隔离,恶性正则会被超时终止)…</p>';
+  try{
+    const d = await api('/api/test',{method:'POST',body:JSON.stringify({
+      regex:rx, positives:lines($('pos').value), negatives:lines($('neg').value)})});
+    renderTest(d);
+  }catch(e){ $('tout').innerHTML=`<div class="err-box">${esc(e.message)}</div>`; }
+}
+
+function renderTest(d){
+  if(d.error){ $('tout').innerHTML=`<div class="err-box">${esc(d.error)}</div>`; return; }
+  const pct = x => (x*100).toFixed(1)+'%';
+  const perfBad = d.perf && !d.perf.safe;
+  $('tout').innerHTML = `
+    <div class="metrics">
+      <div class="metric ${d.recall>=0.95?'good':'bad'}"><b>${pct(d.recall)}</b>
+        <span>命中率 ${d.matched_positive}/${d.total_positive}</span></div>
+      <div class="metric ${d.false_positive_rate<=0.05?'good':'bad'}"><b>${pct(d.false_positive_rate)}</b>
+        <span>误报率 ${d.false_positives}/${d.total_negative}</span></div>
+      <div class="metric ${perfBad?'bad':'good'}"><b>${d.perf?esc(d.perf.scaling):'—'}</b>
+        <span>性能 ${d.perf?d.perf.worst_ms.toFixed(1)+'ms':''}</span></div>
+    </div>
+    ${perfBad?`<div class="finding error"><b>性能风险</b> ${esc(d.perf.detail)}</div>`:''}
+    ${d.missed?.length?`<div class="finding warning"><b>漏检</b> ${d.missed.map(esc).join(' · ')}</div>`:''}
+    ${d.false_matched?.length?`<div class="finding warning"><b>误报</b> ${d.false_matched.map(esc).join(' · ')}</div>`:''}`;
+}
+
+async function doScan(){
+  const rx=$('prx').value.trim(), text=$('scantext').value;
+  if(!rx||!text){ $('sout').innerHTML='<p class="muted">请先填正则和预览文本。</p>'; return; }
+  try{
+    const d = await api('/api/scan',{method:'POST',body:JSON.stringify({regex:rx,text})});
+    if(!d.matches.length){ $('sout').innerHTML='<p class="muted">未匹配到任何内容。</p>'; return; }
+    let html='', last=0;
+    d.matches.forEach(m=>{
+      html += esc(text.slice(last,m.start)) + `<span class="hl">${esc(m.text)}</span>`;
+      last = m.end;
+    });
+    html += esc(text.slice(last));
+    $('sout').innerHTML = `<p class="muted">命中 ${d.matches.length} 处:</p><pre class="preview">${html}</pre>`;
+  }catch(e){ $('sout').innerHTML=`<div class="err-box">${esc(e.message)}</div>`; }
+}
+
+// --- 步骤 4-5 -----------------------------------------------------
+async function saveProposal(){
+  const msg=$('saveMsg'); msg.textContent='保存中…';
+  try{
+    const p = await api('/api/proposals',{method:'POST',body:JSON.stringify({
+      name:$('pname').value.trim() || '未命名规则',
+      // 候选里已算好可读的 ASCII 名(如 cn_id_card),不传就会退化成 hash 名
+      scm_name:state.selected?.scm_name || '',
+      regex:$('prx').value.trim(),
+      requirement:$('req').value,
+      description:state.selected?.description||'',
+      category:state.selected?.category||'',
+      source:state.selected?.source||'manual',
+      proximity_keywords:$('pkw').value.split(',').map(s=>s.trim()).filter(Boolean),
+      proximity_distance:parseInt($('pdist').value)||200})});
+    state.proposalId = p.id; state.approved=false;
+
+    const v = await api(`/api/proposals/${p.id}/validate`,{method:'POST'});
+    renderValidation(v.validation);
+    if(!v.advanced){
+      msg.innerHTML='<span style="color:var(--err)">校验未通过,无法进入下发流程。</span>';
+      return;
+    }
+    msg.innerHTML='<span style="color:var(--ok)">已保存并通过校验。</span>';
+    await loadDiff();
+    step(4);
+    $('diffCard').scrollIntoView({behavior:'smooth', block:'start'});
+  }catch(e){ msg.innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`; }
+}
+
+async function loadDiff(){
+  const d = await api(`/api/proposals/${state.proposalId}/preview`);
+  $('diffCard').classList.remove('hidden');
+  $('diffOut').textContent = d.rendered;
+  $('gate').innerHTML = `<div class="gate">
+    <h3>等待人工确认</h3>
+    <p>系统不会自动下发。核对上方变更后点击确认,该动作与操作人一并记入审计日志。</p></div>`;
+  $('approveBtn').classList.remove('hidden');
+  $('pushBtn').classList.add('hidden');
+  $('pushMsg').textContent='';
+}
+
+async function copyVal(btn, text){
+  try{
+    await navigator.clipboard.writeText(text);
+  }catch(e){
+    const ta=document.createElement('textarea'); ta.value=text;
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); }catch(_){}
+    document.body.removeChild(ta);
+  }
+  const s=document.createElement('span'); s.className='copied'; s.textContent='已复制';
+  btn.after(s); setTimeout(()=>s.remove(), 1400);
+}
+
+async function loadManualSteps(){
+  if(!state.proposalId){ return; }
+  const box = $('manualBox');
+  box.innerHTML = '<p class="muted">生成中…</p>';
+  try{
+    const d = await api(`/api/proposals/${state.proposalId}/manual-steps`);
+    let h = '';
+    if(d.warnings?.length){
+      h += d.warnings.map(w=>`<div class="finding warning">${esc(w)}</div>`).join('');
+    }
+    h += `<p class="muted" style="margin:10px 0 0">保存后 SCM 的 Preview 应显示:
+      <code>${esc(d.preview_expression)}</code> —— 可据此核对填写是否正确。</p>`;
+    h += d.steps.map(st=>`<div class="stepcard">
+      <h3>${esc(st.title)}</h3>
+      <div class="steppath">${esc(st.path)}</div>
+      ${st.fields.map(f=>`<div class="fieldrow">
+        <div class="fl">${esc(f.label)}</div>
+        <div class="fv">
+          <code>${esc(f.value)}</code>
+          ${f.note?`<div class="fn">${esc(f.note)}</div>`:''}
+        </div>
+        ${f.copyable?`<button class="ghost sm" onclick="copyVal(this, ${
+          JSON.stringify(f.value).replace(/"/g,'&quot;')})">复制</button>`:''}
+      </div>`).join('')}
+      ${st.note?`<div class="fn" style="margin-top:9px"><b>${esc(st.note)}</b></div>`:''}
+    </div>`).join('');
+    box.innerHTML = h;
+  }catch(e){ box.innerHTML = `<div class="err-box">${esc(e.message)}</div>`; }
+}
+
+async function doApprove(){
+  try{
+    await api(`/api/proposals/${state.proposalId}/approve`,{method:'POST',
+      body:JSON.stringify({actor:$('actor').value.trim(), note:'via web ui'})});
+    state.approved=true;
+    $('gate').innerHTML=`<div class="gate ok"><h3>已确认</h3>
+      <p>确认人:${esc($('actor').value.trim()||'(未填)')}。现在可以下发到 SCM。</p></div>`;
+    $('approveBtn').classList.add('hidden');
+    $('pushBtn').classList.remove('hidden');
+    step(5);
+  }catch(e){ $('pushMsg').innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`; }
+}
+
+async function doPush(){
+  const btn=$('pushBtn'); btn.disabled=true; btn.innerHTML='<span class="spin"></span> 下发中';
+  try{
+    await api(`/api/proposals/${state.proposalId}/push`,{method:'POST'});
+    $('gate').innerHTML=`<div class="gate ok"><h3>已下发</h3>
+      <p>配置已写入 SCM,push 前快照已保存,可回滚。</p></div>`;
+    btn.classList.add('hidden');
+    $('pushMsg').innerHTML='<span style="color:var(--ok)">下发成功。</span>';
+  }catch(e){ $('pushMsg').innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`; }
+  finally{ btn.disabled=false; btn.textContent='下发到 SCM'; }
+}
+
+// --- 列表 ---------------------------------------------------------
+async function loadList(){
+  const d = await api('/api/proposals');
+  $('plist').innerHTML = d.proposals.map(p=>`<tr>
+    <td>${p.id}</td><td>${esc(p.name)}</td>
+    <td><code>${esc(p.regex.slice(0,52))}${p.regex.length>52?'…':''}</code></td>
+    <td><span class="tag ${p.status==='pushed'?'ready':p.status==='approved'?'needs_review':''}">${esc(p.status)}</span></td>
+    <td class="muted">${esc(p.source)}</td>
+    <td><button class="ghost sm" onclick="resume(${p.id})">继续</button></td></tr>`).join('')
+    || '<tr><td colspan="6" class="muted">还没有提案。</td></tr>';
+  const a = await api('/api/audit');
+  $('alist').innerHTML = a.entries.map(e=>`<tr>
+    <td class="muted">${new Date(e.at*1000).toLocaleString('zh-CN')}</td>
+    <td>${e.proposal_id??'—'}</td><td>${esc(e.action)}</td>
+    <td>${esc(e.actor||'—')}</td>
+    <td class="muted">${esc(JSON.stringify(e.detail).slice(0,70))}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">暂无记录。</td></tr>';
+}
+
+async function resume(id){
+  const p = await api('/api/proposals/'+id);
+  state.proposalId=id; state.selected=null; state.approved=false;
+  $('pname').value=p.name; $('prx').value=p.regex;
+  $('pkw').value=(p.proximity_keywords||[]).join(', ');
+  $('pdist').value=p.proximity_distance;
+  showTab('flow');
+  $('workCard').classList.remove('hidden');
+  doValidate();
+  if(p.status!=='draft'){ await loadDiff(); step(4); }
+  else step(3);
+}
+
+let autoTimer = null;
+function toggleAuto(){
+  const on = document.getElementById('scmAuto').checked;
+  if(autoTimer){ clearInterval(autoTimer); autoTimer = null; }
+  if(on) autoTimer = setInterval(()=>{ loadScm(); loadLogs(); }, 15000);
+}
+const stampNow = () => new Date().toLocaleTimeString('zh-CN');
+function srcBadge(src){
+  return src === 'live'
+    ? '<span class="srcbadge live">● 真实 SCM</span>'
+    : '<span class="srcbadge mock">▲ 本地模拟数据</span>';
+}
+
+function renderLogPanel(bodyId, badgeId, stampId, d, columns, rowFn){
+  $(badgeId).innerHTML = srcBadge(d.source);
+  $(stampId).textContent = '更新于 ' + stampNow();
+  if(!d.available){
+    $(bodyId).innerHTML = `<div class="unavail">${esc(d.reason || '暂无数据')}</div>`;
+    return;
+  }
+  if(!d.items.length){
+    $(bodyId).innerHTML = '<div class="unavail">已连接,但当前没有记录。</div>';
+    return;
+  }
+  $(bodyId).innerHTML = `<table><thead><tr>${
+    columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
+    d.items.map(rowFn).join('')}</tbody></table>`;
+}
+
+async function loadLogs(){
+  try{
+    const inc = await api('/api/scm/incidents');
+    renderLogPanel('incBody','incSrcBadge','incStamp', inc,
+      ['时间','规则/Profile','动作','用户','来源'],
+      it=>`<tr><td class="muted">${esc(it.timestamp||it.time||'—')}</td>
+        <td>${esc(it.data_profile_name||it.profile||it.rule||'—')}</td>
+        <td>${esc(it.action||'—')}</td><td>${esc(it.user||it.user_id||'—')}</td>
+        <td class="muted">${esc(it.channel||it.app||it.source||'—')}</td></tr>`);
+  }catch(e){ $('incBody').innerHTML=`<div class="err-box">${esc(e.message)}</div>`; }
+
+  try{
+    const sal = await api('/api/scm/audit-logs');
+    renderLogPanel('salBody','salSrcBadge','salStamp', sal,
+      ['时间','操作','对象','操作人'],
+      it=>`<tr><td class="muted">${esc(it.timestamp||it.time||'—')}</td>
+        <td>${esc(it.operation||it.action||'—')}</td>
+        <td>${esc(it.resource||it.object_name||'—')}</td>
+        <td>${esc(it.user||it.admin||'—')}</td></tr>`);
+  }catch(e){ $('salBody').innerHTML=`<div class="err-box">${esc(e.message)}</div>`; }
+
+  loadLocalAudit();
+}
+
+async function loadLocalAudit(){
+  const a = await api('/api/audit');
+  $('localAudit').innerHTML = a.entries.map(e=>`<tr>
+    <td class="muted">${new Date(e.at*1000).toLocaleString('zh-CN')}</td>
+    <td>${e.proposal_id??'—'}</td><td>${esc(e.action)}</td>
+    <td>${esc(e.actor||'—')}</td>
+    <td class="muted">${esc(JSON.stringify(e.detail).slice(0,60))}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">暂无记录。</td></tr>';
+}
+
+async function loadScm(){
+  const d = await api('/api/scm/patterns');
+  $('scmSrcBadge').innerHTML = srcBadge(d.source);
+  $('scmStamp').textContent = '更新于 ' + stampNow();
+
+  // 来源警告必须立即渲染,不能等诊断(要探测 7 个端点,好几秒)。
+  // 把最关键的提示挂在最慢的调用后面,结果就是它经常根本不显示。
+  $('scmMode').innerHTML = d.source === 'live'
+    ? `已连接真实租户 <b>${esc(d.tsg_id||'')}</b>,下表为 SCM 实际配置。`
+    : `<b style="color:var(--warn)">下表不是真实 SCM 配置</b>,而是本地模拟数据。`
+      + `拿到 DLP 授权并设 <code>SCM_LIVE=true</code> 后,这里会显示租户实际配置。`;
+  if(d.error) $('scmMode').innerHTML += `<div class="err-box">${esc(d.error)}</div>`;
+  renderScmTable(d);
+}
+
+async function runDiagnose(){
+  const box = $('diagBox');
+  box.innerHTML = '<p class="muted"><span class="spin" style="border-color:#0003;border-top-color:#0009"></span> 正在探测端点与授权(约 5-10 秒)…</p>';
+  try{
+    const dg = await api('/api/scm/diagnose');
+    if(!dg.configured){ box.innerHTML = '<div class="unavail">未配置 SCM 凭证。</div>'; return; }
+    let h = `<div class="finding ${dg.endpoints?.some(e=>e.status===200)?'':'warning'}">${esc(dg.conclusion||'')}</div>`;
+    if(dg.authorized_control?.length){
+      h += `<p class="muted" style="margin:8px 0 4px">对照组(非 DLP 资源,用于区分"整体无权"与"仅缺 DLP 授权"):</p>`;
+      h += `<pre class="preview">` + dg.authorized_control.map(c=>
+        `${String(c.status).padStart(4)}  ${c.path}`).map(esc).join('\n') + `</pre>`;
+    }
+    if(dg.endpoints?.length){
+      h += `<p class="muted" style="margin:8px 0 4px">DLP 端点探测:</p><pre class="preview">` +
+        dg.endpoints.map(e=>`${String(e.status).padStart(4)}  ${e.path}\n      ${e.verdict}`)
+        .map(esc).join('\n') + `</pre>`;
+    }
+    box.innerHTML = h;
+  }catch(e){ box.innerHTML = `<div class="err-box">${esc(e.message)}</div>`; }
+}
+
+function renderScmTable(d){
+  $('scmlist').innerHTML = d.patterns.map(p=>`<tr>
+    <td>${esc(p.name)}</td>
+    <td><span class="tag">${esc(p.raw_type||p._type||'—')}</span></td>
+    <td class="muted">${p.version??p._version??'—'}</td>
+    <td><code>${esc((p.regex||'').slice(0,70))}${(p.regex||'').length>70?'…':''}</code></td>
+    <td class="muted">${esc((p.proximity_keywords||[]).join(', ').slice(0,40))}</td>
+    <td>${p.proximity_distance??''}</td></tr>`).join('')
+    || '<tr><td colspan="6" class="muted">SCM 上还没有自定义 data pattern。</td></tr>';
+}
+</script>
+</body>
+</html>

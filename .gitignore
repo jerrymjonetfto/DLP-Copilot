@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# 凭证 —— 绝不提交
+.env
+
+# 运行时数据
+*.db
+scm_mock_store.json
