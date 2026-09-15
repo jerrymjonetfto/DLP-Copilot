@@ -23,7 +23,8 @@ skill/   Claude Code Skill,调 MCP     ← 内部运维用
 
 - **单租户**。无需租户隔离与凭证托管,SCM 凭证走环境变量;审计日志 SQLite 即可。
 - **强制人工确认**:`生成 → 校验 → 语料回归 → 预览 diff → 人工确认 → push`。
-  不做全自动直推生产。push 前记录配置快照以支持回滚。
+  不做全自动直推生产。每一次状态迁移与下发结果都写入审计日志。
+- **单用户公网访问**。通过 Cloudflare Tunnel 发布,应用自带登录,见[发布到公网](#发布到公网cloudflare-tunnel)。
 
 ## 核心资产:SCM 正则方言校验器
 
@@ -66,18 +67,29 @@ SCM data pattern 还需配 proximity keyword、confidence level、pattern type
 
 ```bash
 python3.11 -m venv .venv && .venv/bin/pip install pytest fastapi "uvicorn[standard]" httpx
-.venv/bin/uvicorn api.main:app --port 8848
+.venv/bin/python scripts/set_password.py        # 设置登录用户名和密码(交互式,必须在终端里运行)
+.venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8848
 ```
 
-打开 http://localhost:8848 。**无需任何 API key 即可跑通全流程。**
+打开 http://127.0.0.1:8848 并登录。**不需要任何 API key 就能跑通全流程**(默认 Mock SCM)。
+
+> 所有页面都要求登录,本机访问也不例外。没运行 `set_password.py` 之前,服务会拒绝一切登录。
+
+需要 LLM 兜底路径时,再额外安装 `boto3`。运行测试:
 
 ```bash
-.venv/bin/python -m pytest tests/ -q
+.venv/bin/python -m pytest tests/ -q     # 281 个用例,约 10 秒,绝不触碰真实租户
 ```
 
 ## 当前状态
 
-**阶段 B 已完成** —— 生成器 + Web UI + Mock SCM,不依赖任何外部凭证。
+- 已对接真实租户的 Enterprise DLP API,可以读取现有 pattern、预览 diff、下发 data pattern
+- 已通过 Cloudflare Tunnel 发布到公网,单用户登录
+- MCP server 与 Skill 两个出口尚未开发
+
+Web 界面有四个页签:**新建规则**(五步流程)、**提案列表**、**SCM 现状**(租户里已有的 pattern,
+标明数据来自真实租户还是本地 Mock)、**DLP 日志**(检测事件、SCM 审计日志、本机操作日志)。
+API 不通时,可以把提案生成一份照着 SCM 界面填写的手动配置清单。
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
@@ -86,15 +98,19 @@ python3.11 -m venv .venv && .venv/bin/pip install pytest fastapi "uvicorn[standa
 | 样例归纳 | `core/inducer.py` | 从样例归纳正则,零 LLM |
 | 语料回归 | `core/corpus.py` | 命中率/误报率 + 灾难性回溯守卫(子进程隔离) |
 | 生成器 | `core/generator.py` | 编排三条路径,统一过闸门 |
-| SCM 客户端 | `core/scm_client.py` | OAuth2 + 字段级 diff + Mock/Live 实现 |
-| 状态机 | `api/store.py` | draft→validated→approved→pushed,含审计日志 |
-| API + UI | `api/main.py`, `api/static/` | 五步流程界面 |
+| LLM provider | `core/llm_bedrock.py` | AWS Bedrock,方言规格进 system prompt,校验失败带错误重试 |
+| SCM 客户端 | `core/scm_client.py` | OAuth2 自动续期 + 字段级 diff + Mock/Live 实现 |
+| SCM 对象模型 | `core/scm_schema.py` | 名称校验、下发名推导、Data Profile 表达式 |
+| 手动配置清单 | `core/manual_steps.py` | 按 SCM 界面字段顺序渲染照抄清单 |
+| 状态机 | `api/store.py` | draft→validated→approved→pushed,含审计日志与 SQLite 迁移 |
+| 登录鉴权 | `api/auth.py` | scrypt 密码哈希、签名会话、爆破限速 |
+| API + UI | `api/main.py`, `api/static/` | 五步流程界面 + 登录页 |
 
 ### 生成的三条路径(LLM 是可选兜底,不是默认)
 
 1. **模式库匹配** —— 关键词命中预置模式。确定性,零依赖,覆盖标准 PII。
 2. **样例归纳** —— 客户贴 3-5 个真实样例直接归纳。确定性,零依赖,覆盖自定义业务格式。
-3. **LLM 兜底** —— provider 可插拔(本地 Ollama / Claude API),需显式注入。
+3. **LLM 兜底** —— 已接入 AWS Bedrock;provider 可插拔,未配置凭证时这条路径自动关闭。
 
 前两条路径不需要任何 API key。无论走哪条,产物都过同一道闸:方言校验 + 语料回归。
 LLM 的输出不比归纳结果享有更高信任。
@@ -117,6 +133,24 @@ Python 的 `re` 在 C 层阻塞,**线程无法中断**,任何"先跑再看耗时
 不能只用用户语料做种子:灾难性回溯只在匹配**失败**时爆发,
 而用户提供的正样本通常能匹配成功,会把 `(a+)+b` 测成 "linear" —— 致命的安全假象。
 
+### 公网访问:单用户登录,失败即关闭
+
+页面背后是能写生产租户的 SCM 凭证,因此鉴权(`api/auth.py`)按"默认拒绝"设计:
+
+- **路径白名单**。只有登录页、登录和退出接口是公开的,`/docs`、`/openapi.json`、`/static` 都需要登录。
+  新加的端点默认受保护。`tests/test_auth.py` 会遍历全部路由逐一验证,漏保护一个就会报错。
+- **凭证缺失即拒绝**。用户名、密码哈希、会话密钥任一缺失(或会话密钥短于 32 字符)时,登录接口返回 503,而不是放行。
+- **密码只存 scrypt 哈希**,通过 `scripts/set_password.py` 在终端用 getpass 输入,明文不落盘、不进 shell 历史。
+  `.env` 按修改时间热加载,改完立即生效。
+- **会话**是 HMAC 签名的 HttpOnly cookie(SameSite=Strict,HTTPS 下带 Secure),默认 12 小时过期。
+  会话里带有密码哈希的指纹,**改密码会让所有旧会话失效**。
+- **爆破限速**:同一 IP 15 分钟内失败 5 次即锁定;另设全局上限(1 小时 30 次),防分布式爆破。
+  用户名错和密码错返回同样的提示,且都会完整计算一次 scrypt,响应时间不泄露哪一项错。
+- **跨站防护**:写请求的 `Origin` 与 `Host` 不一致时一律 403,登录接口也不例外(防登录 CSRF)。
+- **传输安全**:经 Cloudflare 进来的明文 http 请求会被 308 跳转到 https,HTTPS 响应带 HSTS;
+  另加 `X-Frame-Options: DENY` 等安全响应头。
+- **审计可信**:人工确认记录里的确认人取自登录会话,不采信请求体里的 `actor` 字段。
+
 ## 凭证管理
 
 所有凭证只从环境变量或 `.env` 读取(`.gitignore` 已覆盖,权限 600),**绝不写入代码**。
@@ -127,6 +161,74 @@ cp .env.example .env   # 然后填入自己的凭证
 ```
 
 缺任何一项都不影响系统运行 —— 模式库与样例归纳两条路径本就不需要凭证。
+唯一的例外是登录凭证(`APP_*`),缺了就无法登录。它们不要手填,用 `scripts/set_password.py` 生成。
+
+## 发布到公网(Cloudflare Tunnel)
+
+应用只监听 `127.0.0.1`,由 `cloudflared` 从本机主动连到 Cloudflare,不需要公网 IP,也不用开放入站端口。
+前提:域名已托管在 Cloudflare,本机已执行过 `cloudflared tunnel login`。
+
+**1. 让应用常驻**(macOS launchd,`~/Library/LaunchAgents/<label>.plist`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key>             <string>local.dlp-copilot</string>
+  <key>WorkingDirectory</key>  <string>/path/to/dlp-copilot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/dlp-copilot/.venv/bin/uvicorn</string>
+    <string>api.main:app</string>
+    <string>--host</string> <string>127.0.0.1</string>
+    <string>--port</string> <string>8848</string>
+    <string>--proxy-headers</string>
+    <string>--forwarded-allow-ips</string> <string>127.0.0.1</string>
+  </array>
+  <key>RunAtLoad</key>         <true/>
+  <key>KeepAlive</key>         <true/>
+  <key>StandardOutPath</key>   <string>/path/to/logs/dlp-copilot.log</string>
+  <key>StandardErrorPath</key> <string>/path/to/logs/dlp-copilot.log</string>
+</dict>
+</plist>
+```
+
+加载服务用 `launchctl bootstrap gui/$(id -u) <plist>`。改完代码后执行
+`launchctl kickstart -k gui/$(id -u)/<label>` 才会生效,因为常驻进程没有开 `--reload`。
+
+`--proxy-headers` 不能省:uvicorn 要靠它按 `X-Forwarded-Proto` 识别出 https,
+Secure cookie、HSTS 和 http→https 跳转都依赖这一点。
+
+**2. 在 tunnel 配置中添加路由**(`~/.cloudflared/config.yml`,放在兜底的 `http_status:404` 之前):
+
+```yaml
+ingress:
+  - hostname: dlp.example.com
+    service: http://127.0.0.1:8848
+  - service: http_status:404
+```
+
+```bash
+cloudflared tunnel ingress validate
+cloudflared tunnel route dns <tunnel-name> dlp.example.com
+```
+
+然后重启 cloudflared。本地托管配置的 tunnel 不支持热加载;如果同一条 tunnel 上还有其他服务,它们会中断几秒。
+
+**3. 验证**:未登录访问 `/` 应该 303 跳到 `/login`,访问 `/api/status` 应该返回 401,
+用 `http://` 访问应该 308 跳到 `https://`。
+
+**排障经验**
+
+- **打不开时先看应用在不在**。cloudflared 日志里出现 `connection refused`,说明是应用进程挂了,而不是 tunnel 或 DNS 的问题。
+  注意 `KeepAlive` 只会拉起崩溃的进程,被 `launchctl bootout` 卸载的服务不会自动恢复。
+- **新子域名在本机解析不出来**,不代表记录没有生效:部分网络会劫持或缓存 53 端口的 DNS 查询,
+  连 `dig @<权威 NS>` 都可能返回 NXDOMAIN。改用 DoH 核实
+  (`https://cloudflare-dns.com/dns-query?name=<host>&type=A`),再用 `curl --resolve <host>:443:<Cloudflare IP>` 测试链路。
+- 服务跑在本机,**机器休眠时网站也会不可用**。
+
+**可选的第二层防护**:在 Cloudflare Zero Trust 中给该子域名配置 Access(例如邮箱验证码)。
+这样请求要先通过 Cloudflare 的身份验证,才能到达应用的登录页。
 
 ## 对接结论(2026-09-09 已打通)
 
@@ -212,13 +314,16 @@ and '_archived_' is not allowed."*
 由 `derive_scm_name()` 从 pattern id 或清洗展示名得到(如 `中国居民身份证号` → `cn_id_card`)。
 `MockScmClient` 同样执行这条校验 —— 不校验的 Mock 会让必然失败的操作在测试里全绿。
 
-### 拿到 DLP 授权后如何切换
+### 切换到真实租户
+
+在 `.env` 中填好 SCM 凭证,再显式打开:
 
 ```bash
-SCM_LIVE=true                                    # 默认 false,必须显式开启
-SCM_DATA_PATTERN_PATH=/sse/config/v1/data-patterns   # 授权后需实测确认
-SCM_REGION=americas
+SCM_LIVE=true     # 默认 false。打开后,人工确认过的 push 会直接写入生产租户
 ```
+
+重启服务后,在"SCM 现状"页签确认数据来源显示为真实租户;接入异常时可以用 `/api/scm/diagnose` 排查。
+早期配置里的 `SCM_DATA_PATTERN_PATH` 已不再使用,端点固定为上文的 Enterprise DLP API。
 
 ## LLM 兜底路径(可选)
 
@@ -236,14 +341,13 @@ provider 通过 `generate_detailed()` 返回结构化结果(正则 + 规则名 +
 只实现 `Callable[[str], str]` 的 provider 同样兼容,但会丢失邻近关键词 ——
 缺邻近关键词的规则上生产会被误报淹没,系统会就此告警。
 
-## 旧版阶段 A 说明(凭证获取步骤)
-
-拿到 service account 凭证后:
+## 附:获取 SCM service account 凭证
 
 1. **创建 Service Account** —— SCM → Settings → Identity & Access → Add → Service Account。
    Client Secret **只显示一次**,请 Download CSV 存好。
 2. **TSG ID** 藏在服务账号显示名里:`<名称>@<tsg_id>.iam.panserviceaccount`。
 3. **分配角色**。建议先用只读角色联调 diff 预览,确认无误后再升读写。
+   实测 superuser 角色即可访问 Enterprise DLP API,无需额外授权。
 4. **验证凭证**:
 
 ```bash
@@ -253,21 +357,9 @@ curl -X POST https://auth.apps.paloaltonetworks.com/oauth2/access_token \
   -d "grant_type=client_credentials&scope=tsg_id:<tsg_id>"
 ```
 
-5. **探测 data pattern 端点**。截至 2026-09-07,公开文档只能确认 Enterprise DLP 的
-   **incident** API,data pattern 的**配置端点路径无法从公开文档核实**。
-   代码中不臆造该路径,改用 `LiveScmClient.discover_endpoint()` 实测:
+5. 把凭证填入 `.env`,按上文[切换到真实租户](#切换到真实租户)操作。
 
-```python
-from core.scm_client import ScmAuth, ScmCredentials, LiveScmClient
-auth = ScmAuth(ScmCredentials(client_id=..., client_secret=..., tsg_id=..., region="americas"))
-print(LiveScmClient(auth).discover_endpoint())   # 找出返回 200 的路径
-```
-
-6. 把探测到的路径填入 `LiveScmClient(auth, data_pattern_path=...)`,
-   在 `api/main.py` 中替换 `MockScmClient`。**上层代码无需改动。**
-
-另需确认租户的数据驻留区域(`x-panw-region`:americas / europe / jp / sg / au / ca / de / in / uk)。
-access token 有效期仅 15 分钟,`ScmAuth` 已实现自动续期。
+access token 有效期只有 15 分钟,`ScmAuth` 会在过期前自动续期。
 
 ## 参考
 

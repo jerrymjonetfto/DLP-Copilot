@@ -40,6 +40,28 @@ def _forbid_live_scm():
             os.environ[k] = v
 
 
+TEST_USER, TEST_PASSWORD = "tester", "correct-horse-battery"
+
+
+@pytest.fixture
+def auth_env(monkeypatch, tmp_path):
+    """写一份只含测试登录凭证的临时 .env,并让应用读它而不是真实 .env。
+
+    scrypt 用低成本参数,否则每次登录 50ms 会拖慢全量测试。
+    """
+    from api.auth import hash_password
+
+    env = tmp_path / "auth.env"
+    env.write_text(
+        f"APP_USERNAME={TEST_USER}\n"
+        f"APP_PASSWORD_HASH={hash_password(TEST_PASSWORD, n=2 ** 10)}\n"
+        f"APP_SESSION_SECRET={'s' * 48}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DLP_COPILOT_ENV_FILE", str(env))
+    return {"username": TEST_USER, "password": TEST_PASSWORD}
+
+
 @pytest.fixture(autouse=True)
 def _assert_not_live():
     """每个用例结束后确认没有人偷偷把客户端换成 live。"""

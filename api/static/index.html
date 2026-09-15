@@ -121,6 +121,8 @@ label.inline{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:1
     <button class="ghost sm" onclick="showTab('list')">提案列表</button>
     <button class="ghost sm" onclick="showTab('scmv')">SCM 现状</button>
     <button class="ghost sm" onclick="showTab('logs')">DLP 日志</button>
+    <span class="sub" id="whoami" style="align-self:center;margin-left:8px"></span>
+    <button class="ghost sm" onclick="logout()">退出</button>
   </nav>
 </header>
 
@@ -202,7 +204,6 @@ label.inline{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:1
     <div id="manualBox"></div>
     <div id="gate"></div>
     <div class="row">
-      <input type="text" id="actor" placeholder="确认人(记入审计日志)" style="max-width:220px">
       <button id="approveBtn" onclick="doApprove()">我已核对,确认此变更</button>
       <button id="pushBtn" class="danger hidden" onclick="doPush()">下发到 SCM</button>
       <span class="muted" id="pushMsg"></span>
@@ -286,11 +287,24 @@ label.inline{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:1
 
 <script>
 let state = {candidates:[], selected:null, proposalId:null, approved:false};
+let currentUser = '';
+
+(async ()=>{
+  try{
+    currentUser = (await api('/api/auth/me')).user;
+    document.getElementById('whoami').textContent = currentUser;
+  }catch(e){}
+})();
+
+async function logout(){
+  await fetch('/api/auth/logout', {method:'POST'}).catch(()=>{});
+  location.href = '/login';
+}
 
 // 启动时展示当前能力状态:哪几条生成路径可用、SCM 是 mock 还是 live
 (async ()=>{
   try{
-    const s = await (await fetch('/api/status')).json();
+    const s = await api('/api/status');
     const dot = ok => `<span style="color:${ok?'var(--ok)':'var(--muted)'}">●</span>`;
     document.getElementById('statusBar').innerHTML =
       `${dot(true)} 模式库 &nbsp;${dot(true)} 样例归纳 &nbsp;` +
@@ -306,6 +320,8 @@ const lines = s => s.split('\n').map(x=>x.trim()).filter(Boolean);
 
 async function api(path, opts={}){
   const r = await fetch(path, {headers:{'Content-Type':'application/json'}, ...opts});
+  // 会话过期:回登录页,登录后回到当前页面
+  if(r.status===401){ location.href='/login?next='+encodeURIComponent(location.pathname); throw new Error('会话已过期'); }
   const body = await r.json().catch(()=>({}));
   if(!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
   return body;
@@ -535,10 +551,10 @@ async function loadManualSteps(){
 async function doApprove(){
   try{
     await api(`/api/proposals/${state.proposalId}/approve`,{method:'POST',
-      body:JSON.stringify({actor:$('actor').value.trim(), note:'via web ui'})});
+      body:JSON.stringify({note:'via web ui'})});
     state.approved=true;
     $('gate').innerHTML=`<div class="gate ok"><h3>已确认</h3>
-      <p>确认人:${esc($('actor').value.trim()||'(未填)')}。现在可以下发到 SCM。</p></div>`;
+      <p>确认人:${esc(currentUser)}(取自登录会话,记入审计日志)。现在可以下发到 SCM。</p></div>`;
     $('approveBtn').classList.add('hidden');
     $('pushBtn').classList.remove('hidden');
     step(5);

@@ -6,19 +6,22 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from api import auth  # noqa: E402
 from api.store import (  # noqa: E402
     STATUS_APPROVED, STATUS_PUSHED, STATUS_VALIDATED,
     Proposal, Store, StoreError,
@@ -71,6 +74,112 @@ def _build_llm():
 
 
 llm_provider = _build_llm()
+
+
+# --- 登录鉴权 -----------------------------------------------------------
+# 除登录页与登录接口外,所有路径(含 /docs、/openapi.json、/static)都要求会话。
+# 白名单而非黑名单:以后新加的端点默认受保护,忘了登记也不会裸奔。
+
+auth_source = auth.ConfigSource(os.environ.get("DLP_COPILOT_ENV_FILE", ".env"))
+login_throttle = auth.LoginThrottle()
+PUBLIC_PATHS = {"/login", "/api/auth/login", "/api/auth/logout"}
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _security_headers(resp: Response, path: str, https: bool = False) -> Response:
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    if path.startswith("/api/") or path in ("/", "/login"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    if https:
+        # 不带 includeSubDomains:同一域名下的其他子域名不归这个应用管
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return resp
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+
+    # 经 Cloudflare 进来却是明文 http:先跳 https,否则登录密码会在公网上明文传输。
+    # 只认带 cf-ray 的请求 —— 本机直连 http://127.0.0.1 调试不受影响。
+    via_cloudflare = "cf-ray" in request.headers
+    if via_cloudflare and request.url.scheme == "http":
+        return RedirectResponse(str(request.url.replace(scheme="https")), 308)
+
+    https = request.url.scheme == "https"
+
+    # 跨站写请求一律拒绝。SameSite=Strict 已挡住绝大多数,这里再按 Origin 兜一层。
+    origin = request.headers.get("origin")
+    if request.method not in _SAFE_METHODS and origin and \
+            urlsplit(origin).netloc != request.headers.get("host", ""):
+        return _security_headers(JSONResponse({"detail": "跨站请求被拒绝"}, 403), path, https)
+
+    session = auth.read_session(request.cookies.get(auth.COOKIE_NAME, ""), auth_source.get())
+    request.state.user = session["u"] if session else ""
+
+    if session or path in PUBLIC_PATHS:
+        return _security_headers(await call_next(request), path, https)
+    if path.startswith("/api/") or request.method not in _SAFE_METHODS:
+        return _security_headers(JSONResponse({"detail": "未登录或会话已过期"}, 401), path, https)
+    target = path + (f"?{request.url.query}" if request.url.query else "")
+    return _security_headers(RedirectResponse(f"/login?next={quote(target)}", 303), path, https)
+
+
+class LoginReq(BaseModel):
+    username: str = ""
+    password: str = ""
+
+
+@app.post("/api/auth/login")
+def api_login(req: LoginReq, request: Request):
+    cfg = auth_source.get()
+    if not cfg.configured:
+        raise HTTPException(503, "服务端尚未设置登录凭证,请在服务器上运行 scripts/set_password.py")
+
+    ip = auth.client_ip(request.headers, request.client.host if request.client else "")
+    wait = login_throttle.retry_after(ip)
+    if wait > 0:
+        raise HTTPException(429, f"失败次数过多,请 {int(wait // 60) + 1} 分钟后再试")
+
+    # 用户名错也照样算一次 scrypt,响应时间不泄露用户名是否正确
+    pw_ok = auth.verify_password(req.password, cfg.password_hash)
+    user_ok = hmac.compare_digest(req.username.encode(), cfg.username.encode())
+    if not (pw_ok and user_ok):
+        login_throttle.fail(ip)
+        raise HTTPException(401, "用户名或密码错误")
+
+    login_throttle.succeed(ip)
+    token, exp = auth.make_session(cfg)
+    resp = JSONResponse({"user": cfg.username, "expires_at": exp})
+    resp.set_cookie(
+        auth.COOKIE_NAME, token, max_age=int(exp - time.time()), path="/",
+        httponly=True, samesite="strict",
+        # 经 cloudflared 进来时 uvicorn 已按 X-Forwarded-Proto 把 scheme 还原为 https
+        secure=request.url.scheme == "https",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/auth/me")
+def api_me(request: Request):
+    return {"user": request.state.user}
+
+
+@app.get("/login")
+def login_page(request: Request):
+    if request.state.user:
+        return RedirectResponse(auth.safe_next(request.query_params.get("next")), 303)
+    return FileResponse(str(STATIC_DIR / "login.html"))
 
 
 # --- 请求模型 -----------------------------------------------------------
@@ -348,11 +457,14 @@ def api_manual_steps(pid: int):
 
 
 @app.post("/api/proposals/{pid}/approve")
-def api_approve(pid: int, req: ApproveReq):
-    """人工确认。这一步只能由人触发,不会被任何自动流程代劳。"""
+def api_approve(pid: int, req: ApproveReq, request: Request):
+    """人工确认。这一步只能由人触发,不会被任何自动流程代劳。
+
+    审计里的确认人取自登录会话,不信任请求体里的 actor —— 否则谁都能冒名确认。
+    """
     try:
         p = store.transition(
-            pid, STATUS_APPROVED, actor=req.actor,
+            pid, STATUS_APPROVED, actor=request.state.user,
             detail={"note": req.note},
         )
     except StoreError as exc:

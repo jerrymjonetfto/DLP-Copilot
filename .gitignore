@@ -5,6 +5,7 @@ __pycache__/
 
 # 凭证 —— 绝不提交
 .env
+.env.tmp
 
 # 运行时数据
 *.db

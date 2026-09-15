@@ -16,14 +16,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, auth_env):
+    """已登录的客户端。鉴权本身的用例见 test_auth.py。"""
     monkeypatch.setenv("DLP_COPILOT_DB", str(tmp_path / "t.db"))
     monkeypatch.setenv("DLP_COPILOT_SCM_STORE", str(tmp_path / "scm.json"))
     for m in [k for k in sys.modules if k.startswith("api.")]:
         del sys.modules[m]
     from api.main import app
 
-    return TestClient(app)
+    c = TestClient(app)
+    assert c.post("/api/auth/login", json=auth_env).status_code == 200
+    return c
 
 
 GOOD = r"\b1[3-9]\d{9}\b"
@@ -94,13 +97,14 @@ def test_catastrophic_regex_blocks_advance(client):
     assert not r["advanced"]
 
 
-def test_audit_records_actor(client):
+def test_audit_records_actor_from_session_not_body(client):
+    """确认人取自登录会话。请求体里的 actor 可以随便填,不能用来冒名。"""
     pid = _mk(client)
     client.post(f"/api/proposals/{pid}/validate")
-    client.post(f"/api/proposals/{pid}/approve", json={"actor": "jerry"})
+    client.post(f"/api/proposals/{pid}/approve", json={"actor": "someone-else"})
     entries = client.get(f"/api/audit?proposal_id={pid}").json()["entries"]
     approve = [e for e in entries if e["action"] == "transition:approved"]
-    assert approve and approve[0]["actor"] == "jerry"
+    assert approve and approve[0]["actor"] == "tester"
 
 
 # --- 生成与校验端点 -----------------------------------------------------
