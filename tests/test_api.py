@@ -175,12 +175,56 @@ def test_explicit_scm_name_is_honoured(client):
     assert client.post(f"/api/proposals/{pid}/push").json()["result"]["name"] == "cn-id-card"
 
 
-def test_mock_rejects_illegal_scm_name(client):
-    """Mock 必须和真实 SCM 一样拒绝非法名称,否则测试全绿、生产爆炸。"""
-    pid = _mk(client, name="x", scm_name="bad_archived_name")
+@pytest.mark.parametrize("scm_name", ["中文名", "bad_archived_name", "bad/name"])
+def test_illegal_scm_name_is_rejected_before_saving(client, scm_name):
+    r = client.post("/api/proposals", json={"name": "测试", "regex": GOOD, "scm_name": scm_name})
+    assert r.status_code == 422
+    assert "SCM Pattern" in r.json()["detail"]
+    assert client.get("/api/proposals").json()["proposals"] == []
+
+
+def test_generated_names_survive_save_reload_preview_and_manual_steps(client):
+    c = client.post("/api/generate", json={
+        "requirement": "内部合同编号", "samples": ["HT-001", "HT-002", "HT-003"],
+    }).json()["candidates"][0]
+    saved = client.post("/api/proposals", json={
+        "name": c["name"], "scm_name": c["scm_name"], "regex": c["regex"],
+    }).json()
+    pid = saved["id"]
+    loaded = client.get(f"/api/proposals/{pid}").json()
+    assert loaded["name"] == c["name"] == "内部合同编号"
+    assert loaded["scm_name"] == saved["scm_name"] == c["scm_name"]
+    assert client.get(f"/api/proposals/{pid}/preview").json()["name"] == c["scm_name"]
+    assert client.get(f"/api/proposals/{pid}/manual-steps").json()["scm_name"] == c["scm_name"]
+
+
+def test_renaming_scm_pattern_requires_reapproval(client):
+    pid = _mk(client, scm_name="Employee-ID")
     client.post(f"/api/proposals/{pid}/validate")
-    client.post(f"/api/proposals/{pid}/approve", json={"actor": "t"})
-    assert client.post(f"/api/proposals/{pid}/push").status_code == 502
+    client.post(f"/api/proposals/{pid}/approve", json={})
+    r = client.patch(f"/api/proposals/{pid}", json={"scm_name": "Staff-ID"})
+    assert r.status_code == 200
+    assert r.json()["scm_name"] == "Staff-ID" and r.json()["status"] == "draft"
+    assert client.get(f"/api/proposals/{pid}/preview").json()["name"] == "Staff-ID"
+    assert client.post(f"/api/proposals/{pid}/push").status_code == 409
+
+
+@pytest.mark.parametrize("fields", [{"name": "  "}, {"scm_name": "  "}, {"scm_name": "中文名"}])
+def test_invalid_rename_is_rejected(client, fields):
+    pid = _mk(client, scm_name="Employee-ID")
+    assert client.patch(f"/api/proposals/{pid}", json=fields).status_code == 422
+    assert client.get(f"/api/proposals/{pid}").json()["scm_name"] == "Employee-ID"
+
+
+def test_legacy_proposal_reports_the_existing_effective_scm_name(client):
+    from api import main
+
+    p = main.store.create(main.Proposal(name="旧规则", regex=GOOD))
+    expected = p.to_scm_payload()["name"]
+    loaded = client.get(f"/api/proposals/{p.id}").json()
+    assert loaded["scm_name"] == expected
+    # 读取时不改写历史记录,仅回填原本就会使用的下发名。
+    assert main.store.get(p.id).scm_name == ""
 
 
 def test_generated_candidates_carry_scm_name(client):
@@ -244,3 +288,20 @@ def test_manual_steps_has_both_stages(client):
     assert "Data Pattern" in d["steps"][0]["title"]
     assert "Data Profile" in d["steps"][1]["title"]
     assert "(" in d["preview_expression"]
+
+
+def test_pushed_proposal_cannot_be_renamed_in_scm(client):
+    pid = _mk(client, scm_name="Employee-ID")
+    client.post(f"/api/proposals/{pid}/validate")
+    client.post(f"/api/proposals/{pid}/approve", json={"actor": "jerry"})
+    assert client.post(f"/api/proposals/{pid}/push").status_code == 200
+    # Editing other fields re-opens the draft, but the SCM name stays locked.
+    assert client.patch(f"/api/proposals/{pid}", json={"description": "x"}).status_code == 200
+    assert client.patch(f"/api/proposals/{pid}", json={"scm_name": "Employee-ID-2"}).status_code == 409
+    assert client.patch(f"/api/proposals/{pid}", json={"scm_name": "Employee-ID"}).status_code == 200
+    assert client.get(f"/api/proposals/{pid}").json()["scm_name"] == "Employee-ID"
+
+
+def test_unpushed_proposal_can_be_renamed(client):
+    pid = _mk(client, scm_name="Employee-ID")
+    assert client.patch(f"/api/proposals/{pid}", json={"scm_name": "Staff-ID"}).status_code == 200

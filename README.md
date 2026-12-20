@@ -75,10 +75,11 @@ python3.11 -m venv .venv && .venv/bin/pip install pytest fastapi "uvicorn[standa
 
 > 所有页面都要求登录,本机访问也不例外。没运行 `set_password.py` 之前,服务会拒绝一切登录。
 
-需要 LLM 兜底路径时,再额外安装 `boto3`。运行测试:
+需要 LLM 兜底路径时,在 Portkey 配置 OpenRouter 集成并填写网关凭证,无需额外 Python 依赖。
+仅选择旧的 Bedrock 直连方式时需要安装 `boto3`。运行测试:
 
 ```bash
-.venv/bin/python -m pytest tests/ -q     # 281 个用例,约 10 秒,绝不触碰真实租户
+.venv/bin/python -m pytest tests/ -q     # 隔离真实 SCM 与模型凭证
 ```
 
 ## 当前状态
@@ -98,7 +99,7 @@ API 不通时,可以把提案生成一份照着 SCM 界面填写的手动配置�
 | 样例归纳 | `core/inducer.py` | 从样例归纳正则,零 LLM |
 | 语料回归 | `core/corpus.py` | 命中率/误报率 + 灾难性回溯守卫(子进程隔离) |
 | 生成器 | `core/generator.py` | 编排三条路径,统一过闸门 |
-| LLM provider | `core/llm_bedrock.py` | AWS Bedrock,方言规格进 system prompt,校验失败带错误重试 |
+| LLM provider | `core/llm_portkey.py`, `core/llm_bedrock.py` | Portkey/AIRS → OpenRouter,复用方言提示词与校验修复 |
 | SCM 客户端 | `core/scm_client.py` | OAuth2 自动续期 + 字段级 diff + Mock/Live 实现 |
 | SCM 对象模型 | `core/scm_schema.py` | 名称校验、下发名推导、Data Profile 表达式 |
 | 手动配置清单 | `core/manual_steps.py` | 按 SCM 界面字段顺序渲染照抄清单 |
@@ -110,10 +111,15 @@ API 不通时,可以把提案生成一份照着 SCM 界面填写的手动配置�
 
 1. **模式库匹配** —— 关键词命中预置模式。确定性,零依赖,覆盖标准 PII。
 2. **样例归纳** —— 客户贴 3-5 个真实样例直接归纳。确定性,零依赖,覆盖自定义业务格式。
-3. **LLM 兜底** —— 已接入 AWS Bedrock;provider 可插拔,未配置凭证时这条路径自动关闭。
+3. **LLM 兜底** —— 经 Portkey/AIRS 调用 OpenRouter Qwen3 Coder Next;未配置网关凭证时这条路径自动关闭。
 
 前两条路径不需要任何 API key。无论走哪条,产物都过同一道闸:方言校验 + 语料回归。
 LLM 的输出不比归纳结果享有更高信任。
+
+候选同时自动填写**规则展示名称**(可中文)和 **SCM Pattern 名称**(ASCII),可在保存前修改。
+样例归纳和模型漏返名称时使用需求摘要命名;模型还会给出对应的英文 SCM 名称。
+自定义候选的 SCM 名称附带稳定的内容摘要,减少不同正则复用通用名称而误更新的问题;
+模式库仍使用固定 ID。预览中的名称就是实际下发名,同名会更新已有 Pattern,需在确认前核对。
 
 ## 安全设计
 
@@ -327,7 +333,36 @@ SCM_LIVE=true     # 默认 false。打开后,人工确认过的 push 会直接�
 
 ## LLM 兜底路径(可选)
 
-已接入 AWS Bedrock,实测模型 `moonshotai.kimi-k2.5` @ us-west-2。
+默认经 Portkey/AIRS AI Gateway 调用 OpenRouter **Qwen3 Coder Next**。
+先在网关创建 OpenRouter Integration,填入自己的 OpenRouter API Key,仅绑定应用工作区,
+并创建对应 Provider。应用仍使用该工作区原有的网关 API Key 与安全路由:
+
+```dotenv
+LLM_PROVIDER=portkey
+PORTKEY_API_KEY=<workspace-api-key>
+PORTKEY_BASE_URL=https://aigw.portkey.ai/v1
+PORTKEY_MODEL=@openrouter/qwen/qwen3-coder-next
+```
+
+`PORTKEY_MODEL` 也可以指向其他集成,例如 `@ai-app/gpt-5.4-mini`;GPT-5 等推理模型会自动改用
+`max_completion_tokens` 并去掉自定义 temperature。上游按地区拒绝请求时(OpenAI 返回 403
+`unsupported_country_region_territory`),设置 `PORTKEY_PROXY=http://127.0.0.1:1095`,只有网关请求走该代理。
+
+将 `openrouter` 换成自己的 Provider slug。`LLM_PROVIDER=portkey` 表示调用网关,
+实际上游由完整模型标识选择。应用不会直接请求 OpenRouter 或绕过原有 AIRS 检查。
+OpenRouter Key 保存在网关集成的凭据配置中,不要写入代码或文档。
+实际的集成 slug 和模型权限以自己的 Portkey 工作区为准。网关若要求独立的
+workspace virtual key,额外填写 `PORTKEY_VIRTUAL_KEY`。配置修改后需重启服务。
+`/api/status` 显示所选 provider 与模型,不返回 Portkey 密钥。
+
+若工作区绑定了 AIRS 围栏,需验证其允许本应用生成正则。源码检测可能将正则
+识别为源代码并返回 HTTP 446。此时应为 DLP 应用单独配置安全 profile 与网关
+API Key,将源码检测的 API action 设为 Allow 并保留检测日志,其他保护按原策略
+保留。应用会明确报告围栏拦截,不会绕过围栏或回退其它模型。
+
+保留旧的 Bedrock 直连 provider:显式设置 `LLM_PROVIDER=bedrock`,安装 `boto3`,
+并填写 `AWS_*` 和 `BEDROCK_MODEL_ID`。Portkey 配置缺失或调用失败时不会自动
+回退直连,以免绕过网关的治理配置。
 
 两个关键设计:
 

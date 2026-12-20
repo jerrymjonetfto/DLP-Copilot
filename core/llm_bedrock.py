@@ -54,7 +54,11 @@ _SYSTEM = f"""你是一位 DLP 正则专家。根据用户的中文需求,产出
 {DIALECT_BRIEF}
 
 输出要求:只输出一个 JSON 对象,不要任何解释文字、不要 markdown 代码块。格式:
-{{"regex": "正则本身", "name": "简短规则名", "proximity_keywords": ["邻近关键词1", "关键词2"]}}
+{{"regex": "正则本身", "name": "简短业务名称", "scm_name": "English-Pattern-Name", "proximity_keywords": ["邻近关键词1", "关键词2"]}}
+
+name 必须描述检测对象,例如“内部项目编号”“员工工号”,不能使用“模型生成”“未命名规则”等占位名。
+scm_name 必须是含义对应的简短英文名称,例如 Internal-Project-Code、Employee-ID。
+只用英文字母、数字、连字符或下划线,不能含保留字 _archived_,不要使用真实样例值命名。
 
 proximity_keywords 是出现在匹配内容附近、能提升判定置信度的词(如"身份证""卡号"),
 用于压制误报,请务必给出 2-5 个。"""
@@ -68,10 +72,13 @@ class BedrockResult:
     rounds: int = 0
     repair_log: List[str] = field(default_factory=list)
     error: Optional[str] = None
+    scm_name: str = ""
 
 
 class BedrockProvider:
     """可作为 core.generator 的 llm 参数直接传入(实例可调用)。"""
+
+    provider_name = "Bedrock"
 
     def __init__(
         self,
@@ -138,7 +145,7 @@ class BedrockProvider:
             try:
                 raw = self._converse(messages)
             except Exception as exc:
-                result.error = f"Bedrock 调用失败:{type(exc).__name__}: {exc}"
+                result.error = f"{self.provider_name} 调用失败:{type(exc).__name__}: {exc}"
                 return result
 
             parsed = self._parse(raw)
@@ -148,7 +155,11 @@ class BedrockProvider:
                 return result
 
             result.regex = regex
-            result.name = parsed.get("name") or ""
+            # 修复正则的后续轮次若漏返名称,保留前一轮的业务命名。
+            for key in ("name", "scm_name"):
+                value = parsed.get(key)
+                if isinstance(value, str) and value.strip():
+                    setattr(result, key, value.strip())
             kws = parsed.get("proximity_keywords") or []
             result.proximity_keywords = [str(k) for k in kws if str(k).strip()]
 

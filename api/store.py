@@ -69,7 +69,10 @@ class Proposal:
         }
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # 旧提案未存 scm_name 时也展示实际下发名,恢复编辑后不会悄悄改名。
+        data["scm_name"] = self.to_scm_payload()["name"]
+        return data
 
 
 _SCHEMA = """

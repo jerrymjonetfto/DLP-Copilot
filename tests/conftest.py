@@ -19,13 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # 会让 LiveScmClient 得以构造的环境变量
 _LIVE_VARS = ("SCM_CLIENT_ID", "SCM_CLIENT_SECRET", "SCM_TSG_ID", "SCM_REGION")
+_LLM_VARS = (
+    "OPENROUTER_API_KEY", "PORTKEY_API_KEY", "PORTKEY_VIRTUAL_KEY", "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+)
 
 
 @pytest.fixture(autouse=True, scope="session")
 def _forbid_live_scm():
-    saved = {k: os.environ.get(k) for k in _LIVE_VARS}
+    saved = {k: os.environ.get(k) for k in _LIVE_VARS + _LLM_VARS}
     os.environ["SCM_LIVE"] = "false"
-    for k in _LIVE_VARS:
+    for k in _LIVE_VARS + _LLM_VARS:
         os.environ.pop(k, None)
     # 让 config 重新读取,而不是复用进程启动时的快照
     try:
