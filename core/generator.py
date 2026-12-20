@@ -23,6 +23,7 @@ from core import pattern_library
 from core.corpus import CorpusResult, evaluate
 from core.inducer import induce
 from core.pattern_library import DlpPattern
+from core.pattern_naming import display_name, generated_scm_name
 from core.scm_dialect import ValidationResult, validate_regex
 from core.scm_schema import derive_scm_name
 
@@ -66,7 +67,9 @@ class Candidate:
 
     @property
     def blocked(self) -> bool:
-        """存在方言 error 或性能风险时,禁止进入下发流程。"""
+        """空结果、方言 error 或性能风险均禁止进入下发流程。"""
+        if not self.regex.strip():
+            return True
         if self.validation and not self.validation.ok:
             return True
         if self.corpus and self.corpus.perf and not self.corpus.perf.safe:
@@ -154,15 +157,16 @@ def _from_samples(samples: Sequence[str], requirement: str) -> Optional[Candidat
 
     # 归纳产物用样例自身做正样例回归;负样例由调用方补充更有意义,
     # 这里放几个结构相近但不该命中的串做基本 sanity check。
+    name = display_name(requirement=requirement)
     c = Candidate(
         source=SOURCE_INDUCED,
-        name=f"自定义模式({len(samples)} 个样例归纳)",
+        name=name,
         regex=r.regex,
         score=100.0 if r.confidence == "high" else (60.0 if r.confidence == "medium" else 30.0),
         rationale=f"由 {len(samples)} 个样例归纳,置信度 {r.confidence}。",
         description=requirement,
         category="Custom",
-        scm_name=derive_scm_name(f"Custom-{len(samples)}-samples"),
+        scm_name=generated_scm_name(name, r.regex),
     )
     c.notes.extend(r.notes)
     c.validation = validate_regex(r.regex)
@@ -173,7 +177,7 @@ def _from_samples(samples: Sequence[str], requirement: str) -> Optional[Candidat
 
 
 def _from_llm(provider: LlmProvider, requirement: str) -> Optional[Candidate]:
-    name, keywords, extra_notes = "", [], []
+    name, scm_name, keywords, extra_notes = "", "", [], []
 
     # provider 若支持结构化输出就走它 —— 简单的 Callable[[str], str] 接口
     # 会把模型生成的规则名和邻近关键词一并丢掉,而缺了邻近关键词的规则
@@ -186,6 +190,7 @@ def _from_llm(provider: LlmProvider, requirement: str) -> Optional[Candidate]:
                 raise RuntimeError(r.error)
             regex = (r.regex or "").strip()
             name = r.name or ""
+            scm_name = getattr(r, "scm_name", "")
             keywords = list(r.proximity_keywords or [])
             if r.rounds > 1:
                 extra_notes.append(f"模型经过 {r.rounds} 轮方言修正才产出合规结果。")
@@ -204,16 +209,17 @@ def _from_llm(provider: LlmProvider, requirement: str) -> Optional[Candidate]:
     if not regex:
         return None
 
+    name = display_name(name, requirement)
     c = Candidate(
         source=SOURCE_LLM,
-        name=name or "模型生成",
+        name=name,
         regex=regex,
         score=50.0,
         rationale="预置模式库未命中且无样例,由模型生成。",
         description=requirement,
         category="Custom",
         proximity_keywords=keywords,
-        scm_name=derive_scm_name(name or "LLM-Generated"),
+        scm_name=generated_scm_name(name, regex, scm_name),
     )
     c.notes.extend(extra_notes)
     if not keywords:

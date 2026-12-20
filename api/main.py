@@ -31,10 +31,12 @@ from core.config import get_settings  # noqa: E402
 from core.corpus import evaluate, scan_text  # noqa: E402
 from core.generator import generate  # noqa: E402
 from core.inducer import induce  # noqa: E402
+from core.pattern_naming import display_name, generated_scm_name  # noqa: E402
 from core.scm_client import (  # noqa: E402
     LiveScmClient, MockScmClient, ScmAuth, ScmCredentials, ScmError,
 )
 from core.scm_dialect import autofix, validate_regex  # noqa: E402
+from core.scm_schema import validate_pattern_name  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -64,6 +66,15 @@ def _build_llm():
     if not settings.llm_configured:
         return None
     try:
+        if settings.llm_provider == "portkey":
+            from core.llm_portkey import PortkeyProvider
+
+            return PortkeyProvider(
+                api_key=settings.portkey_api_key,
+                model_id=settings.portkey_model,
+                base_url=settings.portkey_base_url,
+                virtual_key=settings.portkey_virtual_key,
+            )
         from core.llm_bedrock import BedrockProvider
 
         return BedrockProvider(
@@ -218,6 +229,7 @@ class ProposalReq(BaseModel):
 
 class UpdateReq(BaseModel):
     name: Optional[str] = None
+    scm_name: Optional[str] = None
     regex: Optional[str] = None
     description: Optional[str] = None
     proximity_keywords: Optional[List[str]] = None
@@ -361,7 +373,13 @@ def api_library():
 
 @app.post("/api/proposals")
 def api_create_proposal(req: ProposalReq):
-    p = store.create(Proposal(**req.model_dump()))
+    fields = req.model_dump()
+    fields["name"] = req.name.strip() or display_name(requirement=req.requirement)
+    fields["scm_name"] = req.scm_name.strip() or generated_scm_name(fields["name"], req.regex)
+    problems = validate_pattern_name(fields["scm_name"])
+    if problems:
+        raise HTTPException(422, "SCM Pattern 名称无效:" + "; ".join(problems))
+    p = store.create(Proposal(**fields))
     return p.to_dict()
 
 
@@ -383,6 +401,15 @@ def api_update_proposal(pid: int, req: UpdateReq):
     fields = {k: v for k, v in req.model_dump().items() if v is not None}
     if not fields:
         raise HTTPException(400, "没有要修改的字段")
+    if "name" in fields:
+        fields["name"] = fields["name"].strip()
+        if not fields["name"]:
+            raise HTTPException(422, "规则展示名称不能为空")
+    if "scm_name" in fields:
+        fields["scm_name"] = fields["scm_name"].strip()
+        problems = validate_pattern_name(fields["scm_name"])
+        if problems:
+            raise HTTPException(422, "SCM Pattern 名称无效:" + "; ".join(problems))
     try:
         return store.update_fields(pid, **fields).to_dict()
     except StoreError as exc:

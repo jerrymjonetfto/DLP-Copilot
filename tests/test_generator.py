@@ -3,9 +3,12 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.generator import SOURCE_INDUCED, SOURCE_LIBRARY, SOURCE_LLM, generate  # noqa: E402
+from core.scm_schema import validate_pattern_name  # noqa: E402
 
 
 def test_library_path_matches_chinese_requirement():
@@ -39,6 +42,23 @@ def test_sample_path_takes_priority():
     )
     assert r.candidates[0].source == SOURCE_INDUCED
     assert r.candidates[0].regex.startswith(r"\bHT-")
+    assert r.candidates[0].name == "合同编号不能外发"
+
+
+def test_sample_rules_do_not_share_a_name_just_because_sample_counts_match():
+    first = generate("合同编号", samples=["HT-001", "HT-002", "HT-003"]).best
+    second = generate("合同编号", samples=["HT-0001", "HT-0002", "HT-0003"]).best
+    repeated = generate("合同编号", samples=["HT-001", "HT-002", "HT-003"]).best
+    assert first.name == second.name == "合同编号"
+    assert first.scm_name != second.scm_name
+    assert first.scm_name == repeated.scm_name
+    assert not validate_pattern_name(first.scm_name)
+
+
+def test_samples_without_requirement_still_get_both_names():
+    c = generate("", samples=["ZXQ-001", "ZXQ-002"]).best
+    assert c.name and c.scm_name
+    assert not validate_pattern_name(c.scm_name)
 
 
 def test_no_match_without_llm_gives_actionable_note():
@@ -77,7 +97,8 @@ def test_llm_failure_is_contained():
         raise RuntimeError("ollama 未启动")
 
     r = generate("检测那个内部的东西", llm=broken)
-    assert r.candidates[0].blocked or not r.candidates[0].regex
+    assert r.candidates[0].blocked and r.candidates[0].status == "blocked"
+    assert not r.candidates[0].regex and r.best is None
 
 
 def test_candidates_carry_proximity_keywords():
@@ -156,3 +177,23 @@ def test_plain_callable_provider_still_works():
     """向后兼容:只实现 Callable 接口的 provider 仍应可用。"""
     c = generate("检测那个内部的东西", llm=lambda r: r"\bABC\d{4}\b").candidates[0]
     assert c.regex == r"\bABC\d{4}\b"
+    assert c.name == "检测那个内部的东西"
+
+
+@pytest.mark.parametrize("name", ["", "   ", "模型生成", None, ["bad name"]])
+def test_llm_missing_or_placeholder_name_falls_back_to_requirement(name):
+    p = _DetailedProvider(r"ZXQ-\d{6}", name, ["项目编号"])
+    c = generate("识别内部项目编号", llm=p).best
+    assert c.name == "识别内部项目编号"
+    assert not validate_pattern_name(c.scm_name)
+
+
+def test_llm_english_name_is_used_and_distinguishes_different_patterns():
+    p = _DetailedProvider(r"ZXQ-\d{6}", "内部项目编号", ["项目编号"])
+    p._r.scm_name = "Internal-Project-Code"
+    first = generate("识别内部项目编号", llm=p).best
+    p._r.regex = r"ZXQ-\d{8}"
+    second = generate("识别内部项目编号", llm=p).best
+    assert first.name == "内部项目编号"
+    assert first.scm_name.startswith("DLP-Internal-Project-Code-")
+    assert first.scm_name != second.scm_name

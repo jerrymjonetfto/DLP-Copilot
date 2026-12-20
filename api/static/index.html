@@ -161,8 +161,11 @@ label.inline{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:1
   <div class="card hidden" id="workCard">
     <h2>3 · 校验与语料回归</h2>
     <p class="hint">正则可直接编辑,失焦即重新校验。下发前请务必用真实文档跑一轮回归。</p>
-    <label>规则名称</label>
-    <input type="text" id="pname">
+    <label for="pname">规则展示名称(可中文)</label>
+    <input type="text" id="pname" placeholder="例如:内部项目编号">
+    <label for="pscm">SCM Pattern 名称</label>
+    <input type="text" id="pscm" class="mono" placeholder="例如:DLP-Internal-Project-Code">
+    <p class="hint">两个名称已自动填写,可在保存前修改。SCM 名称只接受英文字母、数字、下划线、连字符、句点和空格,不能包含 _archived_。同名会更新已有 Pattern,请在变更预览中核对。</p>
     <label>正则表达式(SCM 方言)</label>
     <textarea id="prx" class="mono" onblur="doValidate()"></textarea>
     <div id="vout"></div>
@@ -366,6 +369,7 @@ function renderCands(d){
         <span class="tag">${esc(c.source_label)}</span>
         ${c.category?`<span class="tag">${esc(c.category)}</span>`:''}
       </div>
+      <div class="muted">SCM Pattern: <code>${esc(c.scm_name)}</code></div>
       <div class="rx">${esc(c.regex)}</div>
       <div class="muted">${esc(c.rationale)}</div>
       ${c.corpus?.summary?`<div class="muted">${esc(c.corpus.summary)}</div>`:''}
@@ -381,6 +385,7 @@ function pickCand(i){
   state.selected = c; state.proposalId=null; state.approved=false;
   document.querySelectorAll('.cand').forEach((el,j)=>el.classList.toggle('sel', j===i));
   $('pname').value = c.name;
+  $('pscm').value = c.scm_name;
   $('prx').value = c.regex;
   $('pkw').value = (c.proximity_keywords||[]).join(', ');
   $('pdist').value = c.proximity_distance || 200;
@@ -465,12 +470,17 @@ async function doScan(){
 
 // --- 步骤 4-5 -----------------------------------------------------
 async function saveProposal(){
-  const msg=$('saveMsg'); msg.textContent='保存中…';
+  const msg=$('saveMsg');
+  const name=$('pname').value.trim(), scmName=$('pscm').value.trim();
+  if(!name){ msg.textContent='请填写规则展示名称。'; $('pname').focus(); return; }
+  if(!scmName || !/^[A-Za-z0-9_. -]+$/.test(scmName) || scmName.includes('_archived_')){
+    msg.textContent='请填写有效的 SCM Pattern 名称,不能含中文、特殊符号或 _archived_。';
+    $('pscm').focus(); return;
+  }
+  msg.textContent='保存中…';
   try{
     const p = await api('/api/proposals',{method:'POST',body:JSON.stringify({
-      name:$('pname').value.trim() || '未命名规则',
-      // 候选里已算好可读的 ASCII 名(如 cn_id_card),不传就会退化成 hash 名
-      scm_name:state.selected?.scm_name || '',
+      name, scm_name:scmName,
       regex:$('prx').value.trim(),
       requirement:$('req').value,
       description:state.selected?.description||'',
@@ -596,6 +606,8 @@ async function resume(id){
   const p = await api('/api/proposals/'+id);
   state.proposalId=id; state.selected=null; state.approved=false;
   $('pname').value=p.name; $('prx').value=p.regex;
+  $('pscm').value=p.scm_name;
+  $('req').value=p.requirement || '';
   $('pkw').value=(p.proximity_keywords||[]).join(', ');
   $('pdist').value=p.proximity_distance;
   showTab('flow');
