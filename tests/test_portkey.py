@@ -174,7 +174,7 @@ def test_reasoning_models_get_compatible_parameters():
     from core.llm_portkey import _request_body
     body = _request_body("@ai-app/gpt-5.4-mini", [])
     assert "temperature" not in body and "max_tokens" not in body
-    assert body["max_completion_tokens"] == 800 and body["reasoning_effort"] == "low"
+    assert body["max_completion_tokens"] == 4000 and body["reasoning_effort"] == "low"
     legacy = _request_body("@dlp-openrouter/qwen/qwen3-coder-next", [])
     assert legacy["temperature"] == 0.0 and legacy["max_tokens"] == 800
 
@@ -198,3 +198,18 @@ def test_gateway_requests_use_portkey_proxy_when_set(monkeypatch):
         assert json.load(response)["choices"][0]["message"]["content"] == "ok"
     assert seen == {"proxies": {"http": "http://127.0.0.1:1095", "https": "http://127.0.0.1:1095"},
                     "url": "https://aigw.portkey.ai/v1/chat/completions"}
+
+
+@pytest.mark.parametrize("env,expected", [
+    ({"AWS_ACCESS_KEY_ID": "a"}, "bedrock"),
+    ({"AWS_ACCESS_KEY_ID": "a", "PORTKEY_API_KEY": "p"}, "portkey"),
+    ({}, "portkey"),
+    ({"LLM_PROVIDER": "Bedrock", "PORTKEY_API_KEY": "p"}, "bedrock"),
+])
+def test_default_provider_keeps_bedrock_only_setups(monkeypatch, env, expected):
+    from core.config import _llm_provider
+    for name in ("LLM_PROVIDER", "AWS_ACCESS_KEY_ID", "PORTKEY_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _llm_provider() == expected

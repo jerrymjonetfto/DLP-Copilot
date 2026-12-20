@@ -83,6 +83,16 @@ class Settings:
         }
 
 
+def _llm_provider() -> str:
+    """未显式设置时保持旧行为:只配了 AWS 凭证的部署继续用 Bedrock。"""
+    value = os.environ.get("LLM_PROVIDER", "").strip().lower()
+    if value:
+        return value
+    if os.environ.get("AWS_ACCESS_KEY_ID") and not os.environ.get("PORTKEY_API_KEY"):
+        return "bedrock"
+    return "portkey"
+
+
 def get_settings(env_path: str = ".env") -> Settings:
     load_env(env_path)
     return Settings(
@@ -96,7 +106,7 @@ def get_settings(env_path: str = ".env") -> Settings:
         aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY", ""),
         aws_region=os.environ.get("AWS_REGION", "us-west-2"),
         bedrock_model_id=os.environ.get("BEDROCK_MODEL_ID", "moonshotai.kimi-k2.5"),
-        llm_provider=os.environ.get("LLM_PROVIDER", "portkey").strip().lower(),
+        llm_provider=_llm_provider(),
         portkey_api_key=os.environ.get("PORTKEY_API_KEY", "").strip(),
         portkey_base_url=os.environ.get("PORTKEY_BASE_URL", "https://aigw.portkey.ai/v1").strip(),
         portkey_model=os.environ.get("PORTKEY_MODEL", "@openrouter/qwen/qwen3-coder-next").strip(),

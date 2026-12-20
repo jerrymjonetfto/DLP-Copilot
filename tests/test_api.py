@@ -288,3 +288,20 @@ def test_manual_steps_has_both_stages(client):
     assert "Data Pattern" in d["steps"][0]["title"]
     assert "Data Profile" in d["steps"][1]["title"]
     assert "(" in d["preview_expression"]
+
+
+def test_pushed_proposal_cannot_be_renamed_in_scm(client):
+    pid = _mk(client, scm_name="Employee-ID")
+    client.post(f"/api/proposals/{pid}/validate")
+    client.post(f"/api/proposals/{pid}/approve", json={"actor": "jerry"})
+    assert client.post(f"/api/proposals/{pid}/push").status_code == 200
+    # Editing other fields re-opens the draft, but the SCM name stays locked.
+    assert client.patch(f"/api/proposals/{pid}", json={"description": "x"}).status_code == 200
+    assert client.patch(f"/api/proposals/{pid}", json={"scm_name": "Employee-ID-2"}).status_code == 409
+    assert client.patch(f"/api/proposals/{pid}", json={"scm_name": "Employee-ID"}).status_code == 200
+    assert client.get(f"/api/proposals/{pid}").json()["scm_name"] == "Employee-ID"
+
+
+def test_unpushed_proposal_can_be_renamed(client):
+    pid = _mk(client, scm_name="Employee-ID")
+    assert client.patch(f"/api/proposals/{pid}", json={"scm_name": "Staff-ID"}).status_code == 200

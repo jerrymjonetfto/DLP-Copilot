@@ -107,7 +107,8 @@ def _request_body(model_id: str, chat: list) -> dict:
     body = {"model": model_id, "messages": chat, "stream": False}
     name = model_id.rsplit("/", 1)[-1].lower()
     if name.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
-        body.update(max_completion_tokens=800, reasoning_effort="low")
+        # 推理 token 也计入上限,800 会在长需求或修复轮次中被耗尽。
+        body.update(max_completion_tokens=4000, reasoning_effort="low")
     else:
         body.update(max_tokens=800, temperature=0.0)
     return body

@@ -410,6 +410,12 @@ def api_update_proposal(pid: int, req: UpdateReq):
         problems = validate_pattern_name(fields["scm_name"])
         if problems:
             raise HTTPException(422, "SCM Pattern 名称无效:" + "; ".join(problems))
+        current = store.get(pid)
+        # 已下发过的提案改名会在 SCM 新建一个 Pattern,旧的仍留在租户里。
+        if current and fields["scm_name"] != current.to_scm_payload()["name"] and any(
+            e.get("action") == "transition:pushed" for e in store.audit_log(pid)
+        ):
+            raise HTTPException(409, "该提案已下发到 SCM,不能修改 SCM Pattern 名称;如需改名请新建提案")
     try:
         return store.update_fields(pid, **fields).to_dict()
     except StoreError as exc:
